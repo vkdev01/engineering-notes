@@ -1,0 +1,7 @@
+{
+  "order": 6,
+  "title": "Java for AI Engineering",
+  "subtitle": "Five tracks, eighteen projects, one production standard. Build AI features inside the JVM you already run: Spring AI, LangChain4j, vector search, MCP, and virtual threads — each track ending in something deployed, tested, measured and reviewed.",
+  "version": "Reference 1.0",
+  "status": "stable"
+}

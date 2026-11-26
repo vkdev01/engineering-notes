@@ -1,5 +1,5 @@
 {
   "title": "Engineering Notes",
   "tagline": "A small library of technical references.",
-  "description": "A collection of technical references: harness engineering for coding agents, the operational side of running them, system design, a companion to the LLM serving repository, and SLM decision models \u2014 turning small language models into decision systems you can test, calibrate and ship."
+  "description": "A collection of technical references: harness engineering for coding agents, the operational side of running them, system design, a companion to the LLM serving repository, SLM decision models, and a project-based course on building AI features inside the JVM — Spring AI, LangChain4j, vector search, MCP and virtual threads."
 }
