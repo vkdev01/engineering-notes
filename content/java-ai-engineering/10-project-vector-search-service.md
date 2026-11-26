@@ -170,7 +170,75 @@ SELECT embedding_version, embedding_model, count(*)
 FROM embeddings WHERE corpus = 'docs' GROUP BY 1, 2 ORDER BY 1;
 ```
 
-## 10.8 Definition of done
+## 10.8 What you get back
+
+A search request, its response with scores, and the plan that proves the index was used.
+
+```http
+POST /v1/search HTTP/1.1
+Content-Type: application/json
+
+{"corpus": "docs", "query": "ERR_4417 export fails", "topK": 3, "minScore": 0.5}
+```
+
+```json
+{
+  "hits": [
+    {"chunkId": 88213, "docId": "runbook-export-scheduler", "score": 0.812,
+     "text": "ERR_4417 is raised when the export worker cannot acquire the S3 lock…",
+     "metadata": {"title": "Export scheduler runbook", "section": "failures"}},
+    {"chunkId": 88214, "docId": "runbook-export-scheduler", "score": 0.774,
+     "text": "If the lock is held by a stale worker, delete the lock row and retry…",
+     "metadata": {"title": "Export scheduler runbook", "section": "recovery"}},
+    {"chunkId": 90110, "docId": "errors/reference", "score": 0.531,
+     "text": "ERR_4417 — export lock contention. See runbook.", "metadata": {"title": "Error reference"}}
+  ],
+  "took": {"embedMs": 18, "searchMs": 41, "totalMs": 59},
+  "index": {"name": "embeddings_vec_hnsw", "efSearch": 100, "version": 2}
+}
+```
+
+The plan for that query, which is the check most people skip until latency is a problem:
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS) SELECT ... ORDER BY embedding <=> '[...]'::vector LIMIT 3;
+```
+
+```output
+Limit  (cost=48.21..52.09 rows=3 width=612) (actual time=38.9..39.1 rows=3 loops=1)
+  ->  Index Scan using embeddings_vec_hnsw on embeddings
+        (cost=48.21..1893.40 rows=500000 width=612) (actual time=38.8..39.0 rows=3 loops=1)
+        Filter: ((corpus = 'docs') AND (tenant_id = '...') AND (embedding_version = 2))
+        Buffers: shared hit=214
+Planning Time: 0.312 ms
+Execution Time: 39.104 ms
+```
+
+`Index Scan`, not `Seq Scan`. If that line reads `Seq Scan` the results are still correct and the p95 is twenty times worse, which is exactly the kind of bug that survives a code review.
+
+The recall test output when someone raises `ef_search` — better recall, more time, and now you have the trade-off in writing:
+
+```output
+ef_search=40   recall@10=0.913  p95=41ms
+ef_search=100  recall@10=0.972  p95=59ms
+ef_search=200  recall@10=0.988  p95=88ms
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `SearchController` | `SearchQuery` | `SearchResponse` | 3 hits |
+| `EmbeddingModel` | 22-char query | `float[1536]` | 18 ms |
+| `SearchRepository` | vector, filters, `topK` | `List<Hit>` | 41 ms |
+| `Hit` | row | id, docId, text, score | `0.812` |
+| `RecallTest` | 200 queries | ratio | `0.972` |
+
+:::tip[Put `efSearch` in the response]
+Returning `index.efSearch` and `index.version` in every response costs nothing and ends a whole class of argument. When a caller reports worse results, the response body says whether they hit a different index or a lower recall setting.
+:::
+
+
+
+## 10.9 Definition of done
 
 - [ ] Schema with `embedding_model` and `embedding_version`, unique key including the version.
 - [ ] HNSW index with documented `m`, `ef_construction`, and a per-endpoint `ef_search`.

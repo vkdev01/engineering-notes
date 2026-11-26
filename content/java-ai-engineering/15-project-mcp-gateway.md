@@ -181,7 +181,78 @@ String redact(String text) {
 If you can only ship two things this quarter: per-tool authorisation checked per call, and human approval on every write tool. Everything else is defence in depth around those two.
 :::
 
-## 15.9 Failure modes
+## 15.9 What you get back
+
+Four responses from the gateway, each one a decision you can audit afterwards.
+
+A valid read call:
+
+```http
+POST /mcp HTTP/1.1
+Authorization: Bearer eyJhbGciOi...
+Content-Type: application/json
+
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"orders__getOrder","arguments":{"orderId":"ORD-88213"}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"{...OrderSummary...}"}],"isError":false}}
+```
+
+An expired token — rejected before any policy runs:
+
+```output
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer error="invalid_token", error_description="JWT expired at 2026-11-26T08:41:02Z"
+```
+
+The right token, the wrong scope:
+
+```json
+{"jsonrpc":"2.0","id":8,"error":{"code":-32003,"message":"DENIED: missing scope billing:write"}}
+```
+
+The interesting one — a caller with the right scope, whose *arguments* come from a document the attacker wrote. The model passed `tenantId` from the text; the gateway compares it to the token:
+
+```json
+{"jsonrpc":"2.0","id":9,"method":"tools/call",
+ "params":{"name":"billing__refund","arguments":{"invoiceId":"INV-2291","amount":1499.00,"tenantId":"9a41-attacker"}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":9,"error":{"code":-32003,"message":"DENIED: tenant mismatch (token=8c2f, arguments=9a41)"}}
+```
+
+The audit rows behind those four decisions — note that reads store a hash, writes store the values:
+
+```sql
+SELECT subject, tool, decision, reason, args_hash, latency_ms FROM mcp_audit ORDER BY at DESC LIMIT 4;
+```
+
+```output
+ subject        | tool            | decision | reason               | args_hash | latency
+----------------+-----------------+----------+----------------------+-----------+--------
+ priya@acme     | billing__refund | DENY     | tenant mismatch      | 3c7d…a90  | 1
+ priya@acme     | billing__refund | DENY     | missing scope        | 81ba…4f2  | 0
+ ravi@acme      | orders__getOrder| ALLOW    | policy ok            | 9f2a…c41  | 62
+ —              | (any)           | DENY     | token expired        | —         | 0
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| Resource server | `Authorization` header | `Jwt` | `sub=priya@acme`, `tenant_id=8c2f` |
+| `ToolPolicyRegistry` | tool name | `ToolPolicy` | scope `billing:write` |
+| Argument policy | args map | allow or deny | `amount ≤ 50000` |
+| `TenantGuard` | token claim + args | allow or deny | mismatch → deny |
+| `AuditLog` | decision | row | hash for reads |
+
+:::warn[The 401 is not the dangerous one]
+Expired tokens and missing scopes are loud; they appear in dashboards. The dangerous denial is the fourth row — a *correctly authenticated* caller making a well-formed request with arguments an attacker chose. That is the one that never pages anyone, and the one the argument policy and tenant guard exist for.
+:::
+
+
+
+## 15.10 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -191,7 +262,7 @@ If you can only ship two things this quarter: per-tool authorisation checked per
 | Audit log grows unbounded | Disk pressure | Partition by month; hash-only rows for reads |
 | Gateway becomes the bottleneck | p95 latency up 40 ms | Policies are in-memory maps; no per-call DB read |
 
-## 15.10 Definition of done
+## 15.11 Definition of done
 
 - [ ] OAuth2 resource server, audience and expiry validated.
 - [ ] Per-tool scope check per call, unknown tools denied.

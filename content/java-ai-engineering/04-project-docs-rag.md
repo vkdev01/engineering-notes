@@ -253,7 +253,70 @@ Run it as a normal test. When recall drops below the bar, the build fails, and t
 Pull 40 questions from your support queue with the page the human actually used. Synthetic questions ("What does document X say?") are easy to retrieve and teach you nothing.
 :::
 
-## 4.9 Failure modes
+## 4.9 What you get back
+
+A grounded answer, a refusal, and the rows behind both.
+
+```http
+POST /api/v1/ask HTTP/1.1
+Content-Type: application/json
+
+{"question": "How do I rotate the Stripe webhook secret?", "tenantId": "8c2f0b44-...-1a"}
+```
+
+```json
+{
+  "answer": "Rotate it in Stripe under Developers → Webhooks, then update the value in Vault at `payments/stripe/webhook_secret` and restart the payments worker [1]. The old secret stays valid for 24 hours [2].",
+  "grounded": true,
+  "citations": [
+    {"docId": "runbook-stripe-webhooks", "title": "Rotating Stripe webhook secrets", "url": "https://wiki/runbooks/stripe-webhooks", "score": 0.87},
+    {"docId": "policy-secret-rotation", "title": "Secret rotation policy", "url": "https://wiki/policies/secret-rotation", "score": 0.71}
+  ],
+  "usage": {"inputTokens": 2140, "outputTokens": 96},
+  "retrievalMs": 74,
+  "totalMs": 1180
+}
+```
+
+The same endpoint when the corpus does not cover the question — 42 ms, because the model is never called:
+
+```json
+{
+  "answer": "I could not find this in the documentation.",
+  "grounded": false,
+  "citations": [],
+  "retrievalMs": 39,
+  "totalMs": 42
+}
+```
+
+What retrieval actually returned for the first question, before the prompt was built:
+
+```output
+score  doc_id                      chunk  title
+0.87   runbook-stripe-webhooks     2      Rotating Stripe webhook secrets
+0.71   policy-secret-rotation      0      Secret rotation policy
+0.63   runbook-stripe-webhooks     1      Rotating Stripe webhook secrets
+0.58   runbook-payments-deploy     4      Payments deploy checklist
+```
+
+Three of those become `[1] [2]` in the prompt, in score order — which is why the answer's citation numbers are stable across runs even when the model's prose is not.
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `AskService` | question + tenant | `Answer` | 2 citations |
+| `EmbeddingModel` | 43-char question | 1,536 floats | 18 ms |
+| `VectorStore` | vector, `topK=20`, tenant filter | `List<Document>` | 20 hits, 4 above 0.55 |
+| `ChatClient` | 2,140-token prompt | 96-token answer | 1,102 ms |
+| `Citation` mapper | hit metadata | `docId`, `title`, `url`, `score` | `runbook-stripe-webhooks` |
+
+:::note[The number that matters]
+`retrievalMs` 74 against `totalMs` 1180. Retrieval is 6% of the latency and about 90% of the answer quality. When someone proposes a faster model to fix bad answers, this table is the reply.
+:::
+
+
+
+## 4.10 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -263,7 +326,7 @@ Pull 40 questions from your support queue with the page the human actually used.
 | Context overflows the window | 400 from provider | Budget the context: `topK × chunk size` must fit |
 | Retrieval returns 20 near-duplicates | Answer repeats itself | Deduplicate by `content_hash` before prompt assembly |
 
-## 4.10 Definition of done
+## 4.11 Definition of done
 
 - [ ] Two pipelines in separate classes, with separate timeouts and metrics.
 - [ ] Ingestion is idempotent and tested by running it twice on the same doc.

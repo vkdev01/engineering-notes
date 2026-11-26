@@ -146,7 +146,68 @@ meters.distributionSummary("retrieval.candidates", "path", path).record(candidat
 
 Track `path` as a tag (`dense`, `hybrid`, `hybrid+rerank`) so the dashboard shows the latency and nDCG of each, not an average of three different things.
 
-## 11.8 Failure modes
+## 11.8 What you get back
+
+The same query served by three paths, with the response header telling you which one you got.
+
+```http
+POST /v1/search HTTP/1.1
+Content-Type: application/json
+X-Retrieval-Path: hybrid+rerank
+
+{"query": "ERR_4417 export fails on Sunday", "topK": 5, "rerank": true}
+```
+
+```json
+{
+  "hits": [
+    {"chunkId": 88213, "docId": "runbook-export-scheduler", "score": 0.941, "rerankScore": 0.941, "rankDense": 7, "rankKeyword": 1},
+    {"chunkId": 88214, "docId": "runbook-export-scheduler", "score": 0.902, "rerankScore": 0.902, "rankDense": 3, "rankKeyword": 2},
+    {"chunkId": 90110, "docId": "errors/reference", "score": 0.611, "rerankScore": 0.611, "rankDense": 12, "rankKeyword": 3}
+  ],
+  "path": "hybrid+rerank",
+  "timings": {"denseMs": 41, "keywordMs": 6, "fusionMs": 1, "rerankMs": 164, "totalMs": 212},
+  "candidates": {"dense": 50, "keyword": 50, "fused": 20, "returned": 3}
+}
+```
+
+Note `rankDense: 7` against `rankKeyword: 1` — the exact error code was found by the keyword index and buried by the embedding, which is the whole argument for this project in one line of JSON.
+
+The three configurations on the same query, which is how you decide whether the reranker stays:
+
+```output
+dense only        rank of the right page: 7    total 41ms
+hybrid RRF        rank of the right page: 1    total 48ms
+hybrid + rerank   rank of the right page: 1    total 212ms
+```
+
+For this query the reranker adds 164 ms and changes nothing — the fusion already put the right page first. Across 100 cases it moves nDCG from 0.74 to 0.83, because it earns its keep on the *ambiguous* queries, not this one. That is why you measure a set and not a query.
+
+The degradation path, when the reranker times out — same request, no error, slightly worse ordering:
+
+```json
+{
+  "path": "hybrid+rerank-degraded",
+  "timings": {"denseMs": 44, "keywordMs": 5, "fusionMs": 1, "rerankMs": 200, "totalMs": 250},
+  "note": "rerank budget exceeded, returned fusion order"
+}
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `HybridRetriever` | query + vector | fused candidates | 20 from 100 |
+| `DenseRetriever` | vector, depth 50 | ranked list | 41 ms |
+| `KeywordRetriever` | query, depth 50 | ranked list | 6 ms |
+| `RrfFuser` | two lists | scored union | 1 duplicate dropped |
+| `CrossEncoderReranker` | query + 20 texts | top 5 scored | 164 ms |
+
+:::warn[The reranker that "makes it better"]
+Run the same 100 cases with and without. If nDCG moves less than about 0.03, you have bought 150 ms and a new dependency for nothing — and you now have a component to page someone about at 3 a.m. The flag exists so that decision is reversible without a deploy.
+:::
+
+
+
+## 11.9 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -156,7 +217,7 @@ Track `path` as a tag (`dense`, `hybrid`, `hybrid+rerank`) so the dashboard show
 | Keyword index stale | New pages not findable by identifier | Trigger update with the row insert, not a nightly job |
 | Reranker model changed | nDCG shifts with no code change | Pin the reranker version; record it in the report |
 
-## 11.9 Definition of done
+## 11.10 Definition of done
 
 - [ ] Keyword index maintained by trigger, not by batch.
 - [ ] RRF fusion with `k=60`, depth and `topK` configurable per caller.

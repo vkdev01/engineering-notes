@@ -191,7 +191,81 @@ class OrderToolsIT {
 Add a test that asserts every tool has a description under 200 characters and a non-empty `when to use` clause. It is a lint, and it catches the tool that was added in a hurry with `description = ""` — which the model will then call at random.
 :::
 
-## 13.8 Failure modes
+## 13.8 What you get back
+
+What a client sees: the tool list it discovers, one call, and the error shape that lets a model recover.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+```
+
+```json
+{
+  "jsonrpc": "2.0", "id": 1,
+  "result": {
+    "tools": [
+      {"name": "getOrder", "description": "Use when the user gives an order id and asks about its status, items or delivery.",
+       "inputSchema": {"type": "object", "properties": {"orderId": {"type": "string", "description": "Order id, e.g. ORD-88213"}}, "required": ["orderId"]}},
+      {"name": "findOrdersByCustomer", "description": "Use when the user names a customer or account and asks for recent orders.",
+       "inputSchema": {"type": "object", "properties": {"customer": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}}},
+      {"name": "getShipment", "description": "Use when the user asks where a package is or when it will arrive."},
+      {"name": "listReturns", "description": "Use when the user asks what has been returned in a date range."}
+    ]
+  }
+}
+```
+
+One call, and the structured content the model receives:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call",
+ "params":{"name":"getOrder","arguments":{"orderId":"ORD-88213"}}}
+```
+
+```json
+{
+  "jsonrpc": "2.0", "id": 2,
+  "result": {
+    "content": [{"type": "text", "text": "{\"orderId\":\"ORD-88213\",\"status\":\"SHIPPED\",\"customer\":\"acme@example.com\",\"placedAt\":\"2026-11-18T06:12:00Z\",\"currency\":\"INR\",\"total\":2499.00,\"itemCount\":3,\"trackingUrl\":\"https://track/88213\"}"}],
+    "isError": false
+  }
+}
+```
+
+Eight fields, 214 bytes. The entity behind it has 40 columns and two lazy collections — returning that would have cost about 2,800 tokens and leaked internal ids into a model's context.
+
+The error a model can act on, instead of a stack trace:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call",
+ "params":{"name":"getOrder","arguments":{"orderId":"88213"}}}
+```
+
+```json
+{
+  "jsonrpc": "2.0", "id": 3,
+  "result": {
+    "content": [{"type": "text", "text": "INVALID_ID: Order ids look like ORD-12345. You passed: 88213. Try findOrdersByCustomer instead."}],
+    "isError": true
+  }
+}
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| MCP client | `tools/list` | 4 tool descriptors | 4 schemas |
+| `OrderTools` | `{orderId: "ORD-88213"}` | `OrderSummary` | 8 fields, 214 B |
+| `OrderRepository` | `OrderId` | entity | 40 columns |
+| `AuditLog` | tool, id | row | 1 per call |
+| Client model | error text | corrected call | `ORD-88213` on retry |
+
+:::tip[Count the bytes]
+Log the serialised size of every tool result. A tool that returns 20 KB is a tool that will eventually overflow a context window on a busy conversation — and it will do it for one caller, at random, in a way you cannot reproduce locally.
+:::
+
+
+
+## 13.9 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -201,7 +275,7 @@ Add a test that asserts every tool has a description under 200 characters and a 
 | Session state in legacy transport | Requests land on the wrong instance | Use MODERN (stateless) or sticky sessions |
 | Slow `searchOrders` | Client times out, model retries | Index the query path; cap the date range in the schema |
 
-## 13.9 Definition of done
+## 13.10 Definition of done
 
 - [ ] Four tools, each with a `when to use` description and a summary return type.
 - [ ] Structured errors with a recovery hint.

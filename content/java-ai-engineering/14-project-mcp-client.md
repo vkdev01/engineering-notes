@@ -176,7 +176,71 @@ class McpClientResilienceIT {
 The happy path is what you demo. The degraded path is what pages you. For every MCP server you integrate, write one test that stops it and asserts the assistant still answers, honestly.
 :::
 
-## 14.8 Failure modes
+## 14.8 What you get back
+
+The merged catalogue, a normal answer, and the same answer with one server down.
+
+```output
+discovered 3 servers, 11 tools
+  orders   → getOrder, findOrdersByCustomer, getShipment, listReturns     (4)
+  billing  → getInvoice, getSubscription, listRefunds                     (3)
+  deploys  → getDeployment, listDeploys, getRollbackStatus, getIncident   (4)
+namespaced: 11/11  collisions: 0
+```
+
+The namespacing, applied at merge time — two teams both shipped a `getIncident` and neither knew:
+
+```output
+billing__getIncident   ← was getIncident
+deploys__getIncident   ← was getIncident  (collision resolved by prefix)
+```
+
+A normal turn:
+
+```http
+POST /api/v1/ask HTTP/1.1
+Content-Type: application/json
+
+{"question": "Was order ORD-88213 affected by last night's payments deploy?"}
+```
+
+```json
+{
+  "answer": "Yes. ORD-88213 was charged at 02:14 UTC, inside the payments deploy window (02:10–02:40). Deployment dep-4417 was rolled back at 02:41; the charge itself succeeded [orders.getOrder, deploys.getDeployment].",
+  "systems": {"used": ["orders", "deploys"], "unavailable": []},
+  "toolCalls": [
+    {"tool": "orders__getOrder", "ms": 62},
+    {"tool": "deploys__getDeployment", "ms": 118}
+  ],
+  "totalMs": 2140
+}
+```
+
+The same question with the orders server stopped — an answer, not an error, and it names what it could not check:
+
+```json
+{
+  "answer": "I can see deployment dep-4417 was rolled back at 02:41 UTC, but I cannot confirm whether ORD-88213 was affected: the orders system is currently unavailable. Check the order directly or retry in a few minutes.",
+  "systems": {"used": ["deploys"], "unavailable": ["orders"]},
+  "toolCalls": [{"tool": "deploys__getDeployment", "ms": 121}],
+  "totalMs": 1870
+}
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `ResilientToolProvider` | 3 providers | 11 `ToolCallback` | 11/11 |
+| Circuit breaker | failures per server | open or closed | orders open 5 min |
+| `ChatClient` | prompt + 11 schemas | answer + 1 tool call | 1,870 ms |
+| System prompt | capability lists | text | `unavailable: orders` |
+
+:::note[The cool-down is the design]
+Five minutes of exclusion, then a probe. Long enough that a flapping server does not cost a health check per request; short enough that a routine deploy does not need a human to re-enable anything. The number goes in the config with the reason, not in a constant with a comment.
+:::
+
+
+
+## 14.9 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -186,7 +250,7 @@ The happy path is what you demo. The degraded path is what pages you. For every 
 | Duplicate tool names | Model picks the wrong one | Namespace by server prefix |
 | Wrong identity on shared scope | User sees another user's data | `PER_REQUEST` for user-scoped servers |
 
-## 14.9 Definition of done
+## 14.10 Definition of done
 
 - [ ] Three servers configured, no tool names in code.
 - [ ] Namespacing rule documented and applied.

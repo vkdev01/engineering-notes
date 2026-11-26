@@ -187,7 +187,78 @@ Do the arithmetic before the invoice. For one feature:
 
 Put your provider's per-million prices into those two rows and you have a number you can defend in a budget meeting. The cache hit rate is the line people forget; on a support queue it is usually the cheapest win available.
 
-## 6.9 Definition of done
+## 6.9 What you get back
+
+The three artefacts this project produces: a metrics endpoint, a usage row, and an eval report.
+
+```http
+GET /actuator/prometheus HTTP/1.1
+```
+
+```output
+# HELP gen_ai_client_token_usage_total Tokens consumed by model calls
+gen_ai_client_token_usage_total{gen_ai_request_model="gpt-5-mini",gen_ai_token_type="input"} 1.4820446E7
+gen_ai_client_token_usage_total{gen_ai_request_model="gpt-5-mini",gen_ai_token_type="output"} 1.923110E6
+
+ai_request_duration_seconds_bucket{feature="triage",le="0.5"} 4120
+ai_request_duration_seconds_bucket{feature="triage",le="2.0"} 5988
+ai_cache_hit_ratio{feature="triage"} 0.35
+ai_guardrail_refusal_total{feature="docs_qa"} 214.0
+ai_fallback_total{outcome="fallback"} 187.0
+```
+
+One usage row per call, which is what the cost report is built from:
+
+```sql
+SELECT feature, model, sum(input_tokens) AS tin, sum(output_tokens) AS tout, count(*) AS calls
+FROM model_usage WHERE at >= now() - interval '1 day' GROUP BY 1, 2;
+```
+
+```output
+ feature  | model      |    tin     |   tout  | calls
+----------+------------+------------+---------+-------
+ triage   | gpt-5-mini | 5,391,600  | 698,400 |  5,988
+ docs_qa  | gpt-5-mini | 9,428,846  | 1,224,710 | 4,402
+```
+
+At ₹18 per million input and ₹72 per million output, that day cost ₹97 + ₹50 + ₹170 + ₹88 — the arithmetic you can defend in a budget meeting, from one query.
+
+The eval report a reviewer reads in the PR:
+
+```json
+{
+  "runAt": "2026-11-25T02:10:44Z",
+  "judgeModel": "gpt-5-mini",
+  "rubricHash": "b41c9d2e",
+  "cases": 120,
+  "metrics": {"accuracy": 0.908, "refusalCorrectness": 0.967, "faithfulness": 0.912},
+  "thresholds": {"accuracy": 0.88, "refusalCorrectness": 0.95, "faithfulness": 0.90},
+  "verdict": "pass",
+  "regressions": []
+}
+```
+
+And the same report when a prompt change made things worse — this is the output that blocks a merge:
+
+```json
+{
+  "cases": 120,
+  "metrics": {"accuracy": 0.841, "refusalCorrectness": 0.958, "faithfulness": 0.887},
+  "verdict": "fail",
+  "regressions": [
+    {"id": "t-0042", "expected": "INTEGRATION", "got": "BUG", "input": "webhook signature rejects every payload"},
+    {"id": "t-0077", "expected": "DATA_EXPORT", "got": "OTHER", "input": "bulk export to S3 keeps timing out"}
+  ]
+}
+```
+
+:::tip[Store the two numbers that explain the third]
+Model name and prompt hash per run. When accuracy drops six weeks later, the report tells you whether you changed something or the provider did — and providers do update models in place, without a version bump you can see.
+:::
+
+
+
+## 6.10 Definition of done
 
 - [ ] Token counts recorded per call, by model and type, in the metrics registry.
 - [ ] Budget enforced before the call with the same estimator used for compaction.

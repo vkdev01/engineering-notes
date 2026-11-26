@@ -178,7 +178,81 @@ jobs:
 An eval suite of 100 cases with three judge runs each is 300 model calls. On every push, that is a budget problem and a flaky-build problem. Gate on paths, run the full suite nightly, and keep a 20-case smoke subset for every push.
 :::
 
-## 9.8 Definition of done
+## 9.8 What you get back
+
+The report file, the console line that gates the merge, and the per-case detail that makes a failure actionable.
+
+```json
+{
+  "runAt": "2026-11-26T02:14:09Z",
+  "dataset": "catalogue-120.jsonl",
+  "judgeModel": "gpt-5-mini",
+  "rubricHash": "b41c9d2e",
+  "retrieval": {
+    "recallAt5": 0.862,
+    "recallAt20": 0.913,
+    "mrr": 0.724,
+    "ndcgAt10": 0.831
+  },
+  "generation": {
+    "faithfulness": 0.905,
+    "relevance": 0.931,
+    "refusalCorrectness": 0.967,
+    "judgedCases": 120,
+    "judgeRuns": 3
+  },
+  "thresholds": {"recallAt5": 0.85, "faithfulness": 0.90, "refusalCorrectness": 0.95},
+  "verdict": "pass",
+  "cost": {"modelCalls": 486, "inputTokens": 812440, "outputTokens": 96120}
+}
+```
+
+The line that appears in the build log when it fails:
+
+```output
+[ERROR] EvalGateTest.catalogue_thresholds:38
+        recall@5 = 0.798 (threshold 0.85, baseline 0.862)
+        6 failing cases:
+          q014  expected doc-rail-2026, got doc-rail-2025   (score 0.61)
+          q041  expected doc-returns-special, got doc-returns-standard
+          q067  expected doc-warranty-eu, got (no hit above 0.55)
+          q089  expected doc-rail-2026, got doc-mounting-kit
+          q102  expected doc-warranty-eu, got doc-warranty-global
+          q118  expected doc-returns-special, got (no hit above 0.55)
+```
+
+Those six cases are the finding. Three of them are the same failure — a document that was split at a table boundary — and one commit fixes all three. Without per-case output you would know only that a number moved.
+
+What the judge actually returns for one case, so you can audit the grader rather than trust it:
+
+```json
+{
+  "case": "q002",
+  "question": "What is the return window for special orders?",
+  "answer": "14 days, and the item must be unopened. [1]",
+  "reference": "14 days, and the item must be unopened.",
+  "scores": [0.95, 0.90, 0.95],
+  "median": 0.95,
+  "verdict": "pass",
+  "why": "Both claims appear verbatim in source [1]."
+}
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `EvalRunner` | 120 cases | per-case results | 120 rows |
+| `Retriever` | question | ranked doc ids | 20 per case |
+| `Metrics` | ranked ids + expected | `RetrievalScore` | `recall@5=0.862` |
+| `Judge` | question, sources, answer | 3 scores | median 0.95 |
+| `EvalGate` | metrics + thresholds | pass or fail | `pass` |
+
+:::note[Why the median, not the mean]
+Three judge runs per case, median per case, then the aggregate. A mean lets one 0.1 outlier drag a 0.95 case to 0.68 and fail the build for no reason; the median is stable at the cost of one extra call. Cheap insurance against a flaky gate — and a flaky gate gets switched off within a month.
+:::
+
+
+
+## 9.9 Definition of done
 
 - [ ] Dataset ≥ 100 cases, a third adversarial, stored as JSONL in the repo.
 - [ ] Retrieval metrics unit-tested against hand-computed values.

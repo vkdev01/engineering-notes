@@ -191,7 +191,98 @@ class TurnBudget {
 
 However you implement it — an advisor that counts tool results, or a custom `ToolCallback` wrapper — the number must exist in code and be logged when it trips. A turn that hits the limit returns a partial answer plus "I stopped after 5 tool calls", which is a debuggable outcome.
 
-## 5.8 Failure modes
+## 5.8 What you get back
+
+A streamed turn with a tool call, an approval, and the audit trail. The SSE frames are what the console renders.
+
+```http
+POST /api/v1/chat HTTP/1.1
+Accept: text/event-stream
+Content-Type: application/json
+
+{"sessionId": "conv-4a91", "message": "Why is T-4471 stuck? If it's waiting on platform, reassign it there.", "approvalToken": ""}
+```
+
+```output
+event: token
+data: Let me look at
+
+event: tool_call
+data: {"tool":"getTicket","args":{"id":"T-4471"}}
+
+event: tool_result
+data: {"tool":"getTicket","status":"ok","bytes":412}
+
+event: token
+data: T-4471 has been waiting 3 days on the platform team's queue.
+
+event: token
+data: I will reassign it to platform — this needs your approval.
+
+event: tool_call
+data: {"tool":"reassignTicket","args":{"id":"T-4471","team":"platform"},"state":"pending_approval","approvalToken":"apr-7f2c…"}
+
+event: done
+data: [DONE]
+```
+
+The user approves out of band; the next request carries the token and the same arguments:
+
+```json
+{
+  "sessionId": "conv-4a91",
+  "message": "approved",
+  "approvalToken": "apr-7f2c-9e41-b7d0-2c88"
+}
+```
+
+```output
+event: tool_call
+data: {"tool":"reassignTicket","args":{"id":"T-4471","team":"platform"}}
+event: tool_result
+data: {"tool":"reassignTicket","status":"ok","ticket":"T-4471","team":"platform"}
+event: token
+data: Done — T-4471 is now with the platform team.
+event: done
+data: [DONE]
+```
+
+The same call with a token minted for a *different* note — the check is on the argument hash, so it fails closed:
+
+```output
+event: tool_result
+data: {"tool":"reassignTicket","status":"DENIED","reason":"approval token bound to different arguments"}
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `ChatController` | `ChatRequest` | `Flux<ServerSentEvent>` | 9 events |
+| `SessionService` | `conv-4a91` | view of 6 events | 2 turns |
+| `ChatClient` | prompt + 3 tool schemas | tokens + tool calls | 2 rounds |
+| `TicketTools` | `T-4471` | `TicketSnapshot` | 412 bytes |
+| `ApprovalService` | token + arg hash | `Decision` | `approved(actor=priya)` |
+| `AuditLog` | actor, tool, args | row | 2 rows |
+
+The audit rows, which is the answer to "who moved this ticket at 3 a.m.":
+
+```sql
+SELECT actor, tool, args_hash, decision, at FROM tool_audit WHERE ticket = 'T-4471' ORDER BY at;
+```
+
+```output
+ actor   | tool            | args_hash  | decision | at
+---------+-----------------+------------+----------+----------------------
+ priya   | getTicket       | 9f2a…c41   | ALLOW    | 2026-11-26 03:14:02
+ priya   | reassignTicket  | 3c7d…a90   | ALLOW    | 2026-11-26 03:14:39
+```
+
+:::warn[The approval event is not a token]
+The `approvalToken` in the `tool_call` event is an *identifier* for the pending action, not a permission. It becomes permission only when the user approves it out of band and the next request presents it. A model that echoes the identifier back does not thereby get approval.
+:::
+
+
+
+## 5.9 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -201,7 +292,7 @@ However you implement it — an advisor that counts tool results, or a custom `T
 | Session grows unbounded | Cost per turn climbs | Compaction trigger at 20 turns, keep 10 |
 | Injection via ticket text | Model reassigns a ticket it was told to | Approval gate + per-caller authorization; never trust model intent |
 
-## 5.9 Definition of done
+## 5.10 Definition of done
 
 - [ ] Three tools, each with a description that states its side effects.
 - [ ] Approval token bound to tool name + argument hash, failing closed.

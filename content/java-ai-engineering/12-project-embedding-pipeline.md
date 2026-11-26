@@ -169,7 +169,74 @@ Now a query that forgets the tenant returns zero rows instead of another custome
 
 Do this arithmetic *before* you start, and reconcile after: the difference between estimate and actual is your chunk-size assumption being wrong, and it is worth knowing by how much.
 
-## 12.8 Failure modes
+## 12.8 What you get back
+
+The job's log, the version distribution at three moments in the migration, and the config flip.
+
+```output
+02:00:01 INFO  ReembedJob starting: model=text-embedding-3-large dim=1024 batch=256 tenant=*
+02:00:04 INFO  batch 1/16406  embedded=256   rate=213/s  eta=09h12m
+02:41:19 INFO  batch 984/16406 embedded=251904 rate=198/s eta=09h38m
+04:12:07 WARN  provider 429, backing off 2s (attempt 1/3)
+04:12:09 INFO  resumed at batch 1841
+06:58:44 INFO  backfill complete: 4,200,000 rows, 0 nulls, elapsed 4h58m
+```
+
+The version distribution — the query you run before and after the cutover, and the one that tells you the backfill actually finished:
+
+```sql
+SELECT embedding_version, embedding_model, count(*),
+       count(embedding_v2) AS v2_rows
+FROM embeddings GROUP BY 1, 2 ORDER BY 1;
+```
+
+```output
+ version | model                    |  count  | v2_rows
+---------+--------------------------+---------+---------
+       1 | text-embedding-3-small   | 4,200,000 | 4,200,000
+       2 | text-embedding-3-large   | 4,200,000 | 4,200,000
+```
+
+Before the backfill the second row does not exist; during it, `v2_rows` climbs from 0 to 4,200,000 and that number is your progress bar. After the old column is dropped, the first row disappears.
+
+The cutover, which is the whole deploy:
+
+```yaml
+retrieval:
+  active-version: 2        # was 1
+  shadow-version: 0
+```
+
+The shadow comparison that justified it, run before the flip:
+
+```output
+                     nDCG@10   recall@20   p95
+v1 (3-small, 1536d)    0.781     0.902      62ms
+v2 (3-large, 1024d)    0.834     0.931      68ms
+```
+
+And the rollback, identical in cost:
+
+```yaml
+retrieval:
+  active-version: 1        # one line, one config push, no rebuild
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `ReembedJob` | batch of 256 rows | 256 vectors | 198/s |
+| `RateLimiter` | permits needed | blocks or proceeds | 200/s cap |
+| `JdbcTemplate` | `UPDATE … WHERE embedding_v2 IS NULL` | rows updated | 4,200,000 |
+| `RetrievalProperties` | `active-version` | column choice | `embedding_v2` |
+| `TenantContext` | tenant id | `SET LOCAL app.tenant_id` | 1 per transaction |
+
+:::note[Resumability is the row count]
+There is no checkpoint file in this design. `WHERE embedding_v2 IS NULL` *is* the checkpoint, and `count(embedding_v2)` *is* the progress bar. The moment you add a separate offset you have two sources of truth that can disagree after a crash.
+:::
+
+
+
+## 12.9 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -179,7 +246,7 @@ Do this arithmetic *before* you start, and reconcile after: the difference betwe
 | Bad model discovered after cutover | nDCG drops in production | Flip `active-version` back; v1 column is still there |
 | Tenant data leaks during shadow read | Cross-tenant hit in comparison | RLS, plus the shadow read uses the same tenant context |
 
-## 12.9 Definition of done
+## 12.10 Definition of done
 
 - [ ] Version column and per-version index; no query mixes versions, proven by test.
 - [ ] Backfill idempotent by predicate, batched, rate-limited, tenant-filterable.

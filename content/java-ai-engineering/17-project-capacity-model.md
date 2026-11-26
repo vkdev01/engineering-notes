@@ -158,7 +158,75 @@ if (!permits.tryAcquire(props.maxWait())) {
 
 A 429 in 200 ms is a better user experience than a 200 in 12 s, and it protects the requests already in flight. Pair it with `Retry-After` and a client that honours it.
 
-## 17.7 Definition of done
+## 17.7 What you get back
+
+The load test summary, the config the arithmetic produced, and the error you get when it is wrong.
+
+```bash
+k6 run --vus 80 --duration 5m load/research.js
+```
+
+```output
+     checks.........................: 95.8% ✓ 11496 ✗ 504
+     http_req_duration..............: avg=2.61s min=1.9s med=2.4s max=12.4s p(95)=5.2s p(99)=9.8s
+     http_req_failed................: 4.20% ✓ 504 ✗ 11496
+     ai_fanout_permits_in_use.......: max=64
+     ai_fanout_acquire_wait.........: p(95)=1.84s
+     vus............................: 80   min=80   max=80
+```
+
+Four numbers from that run are the whole capacity story: 80 VUs in, permits pinned at 64, p95 at 5.2 s against a 2.5 s service time, and 4.2% failures. The queue is the latency.
+
+The config the arithmetic produced, each line traceable to a number in the ADR:
+
+```yaml
+ai:
+  fanout:
+    max-concurrent-model-calls: 64        # provider concurrency cap, the binding limit
+    per-call-timeout: 6s                  # p99 service time is 4.1s
+    deadline: 15s                         # 3× p99
+    shed-when-queue-exceeds: 64           # permits
+  http:
+    client:
+      max-connections: 64                 # = permits
+      acquire-timeout: 2s                 # fail fast, do not hold a permit
+```
+
+The error a caller gets when the service is at capacity — 200 ms, not 12 s:
+
+```output
+HTTP/1.1 429 Too Many Requests
+Retry-After: 2
+
+{"error":"at capacity","permitsInUse":64,"queueWaitMs":1840}
+```
+
+And the error you get when the pool is undersized, which is the incident this project exists to prevent — every request fails on *acquire*, not on the model:
+
+```output
+2026-11-26 09:41:12 WARN  o.a.h.i.c.PoolingHttpClientConnectionManager
+  Timeout waiting for connection from pool
+  uri=http://model-provider/v1/chat/completions acquireTimeout=2000ms
+  active=20 idle=0 pending=176
+```
+
+`pending=176` is the queue, and it is invisible in your application metrics unless you export the pool's own numbers. That is why the drill asserts on *acquire* timeouts specifically.
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| k6 | 80 VUs | summary | p95 5.2 s |
+| Tomcat / virtual threads | 80 concurrent | 80 threads | negligible |
+| `Semaphore` | acquire requests | 64 permits | 176 waiting |
+| HTTP pool | 64 permits' worth | 20 connections | 176 pending |
+| `ServiceBusyException` | shed decision | 429 + `Retry-After` | 200 ms |
+
+:::warn[The idle CPU is the tell]
+In that incident CPU sits at 12% while p95 is 12 s. Every instinct says "scale out" — and adding instances does nothing, because the bottleneck is a per-instance connection pool talking to a provider that caps concurrency. Read the pool's `pending` count before you touch a replica count.
+:::
+
+
+
+## 17.8 Definition of done
 
 - [ ] Little's law arithmetic in the ADR: λ, W, L, and the derived permits.
 - [ ] Provider limits documented (requests, tokens, concurrency) with the binding one named.

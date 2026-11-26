@@ -176,7 +176,74 @@ Routing: the cheapest correct router is not a classifier. Give the model the too
 | "What did you just say?" | Chat with memory | 1 chat |
 | "Thanks" | Chat, retrieval skipped by prompt | 1 chat, small |
 
-## 8.6 Failure modes
+## 8.6 What you get back
+
+One question through the pipeline, with the intermediate lists visible. This is the trace to print when someone asks why hybrid retrieval is worth the second query.
+
+```java
+var answer = assistant.ask("conv-77", "Does the A4 bracket fit the 2026 rail?");
+System.out.println(answer);
+```
+
+```output
+Yes — the A4 bracket (SKU-8841) fits every 2026 rail profile, including the slim rail.
+It mounts with the same two M5 bolts as the 2025 range. [1]
+
+Sources:
+[1] Rail compatibility matrix, 2026 range — catalogue/rails/compat-2026
+```
+
+The two ranked lists before fusion, for a follow-up question ("and the 2026 one?"):
+
+```output
+dense (topK 5)                      keyword (topK 5)
+1. doc-rail-2025      0.81          1. doc-rail-2026      0.0971
+2. doc-mounting-kit   0.76          2. doc-rail-compat     0.0912
+3. doc-rail-2026      0.68          3. doc-rail-2025      0.0844
+4. doc-bolt-spec      0.61          4. doc-bolt-spec       0.0503
+5. doc-rail-compat    0.58          5. doc-mounting-kit    0.0311
+```
+
+After query rewrite and RRF fusion, with the arithmetic shown — this is why the 2026 page wins even though it was third in the dense list:
+
+```output
+doc-rail-2026    1/(60+3) + 1/(60+1)  = 0.01587 + 0.01639 = 0.03226   ← rank 1
+doc-rail-2025    1/(60+1) + 1/(60+3)  = 0.01639 + 0.01587 = 0.03226   ← tie, dense order wins
+doc-rail-compat  1/(60+5) + 1/(60+2)  = 0.01538 + 0.01613 = 0.03151
+doc-bolt-spec    1/(60+4) + 1/(60+4)  = 0.01563 + 0.01563 = 0.03125
+```
+
+The rewritten query the transformer produced, without which the follow-up retrieves the 2025 rail:
+
+```output
+in:  "and the 2026 one?"
+out: "Does the A4 bracket fit the 2026 rail?"
+```
+
+A live-stock question takes the tool path instead, and the answer carries the timestamp rather than a remembered number:
+
+```output
+event: tool  stockLevel(sku=SKU-8841)
+result: {sku: SKU-8841, warehouse: PUN-2, qty: 148, fetchedAt: 2026-11-26T09:41:12Z}
+
+answer: 148 units are in stock at the Pune warehouse (PUN-2) as of 09:41 IST.
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `CatalogueAssistant` | `conv-77`, question | `String` answer | 2 sentences |
+| `CompressingQueryTransformer` | history + follow-up | standalone query | 41 chars |
+| `ContentRetriever` | query | 15 `TextSegment` | 5 above 0.55 |
+| `ReciprocalRankFuser` | two lists | 8 fused | 1 duplicate removed |
+| `StockTools` | `SKU-8841` | `StockLevel` | 148 units |
+
+:::warn[The tie at the top is not a bug]
+RRF produced two identical scores because the lists are mirror images. Ties break by the order the first retriever returned, which is stable for a given corpus — but do not rely on it. If rank 1 versus rank 2 matters, that is the signal you need a reranker, not a different fusion constant.
+:::
+
+
+
+## 8.7 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -186,7 +253,7 @@ Routing: the cheapest correct router is not a classifier. Give the model the too
 | Context too large after fusion | 400 or truncated answer | Cap fused results at 8 after fusion |
 | Tool called with a SKU that does not exist | Exception in the tool | Return a typed "not found" so the model can recover |
 
-## 8.7 Definition of done
+## 8.8 Definition of done
 
 - [ ] Dense and keyword retrievers, both returning ranked lists with metadata.
 - [ ] RRF fusion with `k=60`, unit-tested on two hand-built lists.

@@ -185,7 +185,70 @@ class InvoiceExtractorTest {
 `FakeChatModel` tests your mapping, your annotations and your defaults. It cannot tell you whether the prompt is any good — that is the job of the evaluation harness in section 9. Keep the two kinds of test separate and you will never be tempted to "fix" a quality problem by editing a unit test.
 :::
 
-## 7.7 Failure modes
+## 7.7 What you get back
+
+The interface returns a record, and the record prints. This is the whole point of the project: no parsing at the call site.
+
+```java
+var extractor = Extractors.invoice(model, store);
+
+var invoice = extractor.extract(
+        "Acme Corp",
+        "Hi, please settle INV-2291 for ₹1,499 by 5 Dec against PO-77. "
+      + "One line item: Pro plan × 10. Card on file was declined twice.");
+
+System.out.println(invoice);
+```
+
+```output
+Invoice[invoiceNumber=INV-2291, amount=Optional[1499.00], currency=INR,
+        dueDate=Optional[2026-12-05], lineItems=[Pro plan × 10],
+        purchaseOrder=Optional[PO-77]]
+```
+
+The model's raw reply, before the mapper turned it into that record:
+
+```json
+{"invoiceNumber":"INV-2291","amount":1499.00,"currency":"INR","dueDate":"2026-12-05","lineItems":["Pro plan × 10"],"purchaseOrder":"PO-77"}
+```
+
+An email with no amount — the case that separates a typed record from a `BigDecimal` defaulted to zero:
+
+```java
+var invoice = extractor.extract("Acme Corp", "Invoice INV-2304 attached, see PDF.");
+System.out.println(invoice.amount());       // Optional.empty
+System.out.println(invoice.dueDate());      // Optional[2026-12-19]
+```
+
+```output
+Optional.empty
+Optional[2026-12-19]
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| Caller | two `String` args | `Invoice` | compiled, typed |
+| `AiServices` proxy | method call | `ChatRequest` | annotations rendered |
+| `ChatModel` | `ChatRequest` | `ChatResponse` | 84 tokens out |
+| Mapper | JSON string | `Invoice` | `amount=1499.00` |
+| `ChatMemoryStore` | `conv-91` | 10 messages | 1 turn |
+
+The token accounting you get back from the `Result` variant, which is how the billing team attributes cost to an email:
+
+```output
+content=Invoice[invoiceNumber=INV-2291, …]
+inputTokenCount=412
+outputTokenCount=84
+finishReason=STOP
+```
+
+:::note[Why `Optional` earns its keep here]
+`amount=Optional.empty` is a fact the caller must handle. `amount=0.00` is a fact the caller will silently store, and the first invoice run that charges zero rupees is a support ticket you cannot explain. The type system is doing the work a prompt cannot.
+:::
+
+
+
+## 7.8 Failure modes
 
 | Failure | Symptom | Response |
 | --- | --- | --- |
@@ -195,7 +258,7 @@ class InvoiceExtractorTest {
 | Long email overflows the window | 400 from provider | Truncate with a token estimator before the call |
 | Library used from Quarkus | `ChatModel` bean missing | Build the model explicitly with `OpenAiChatModel.builder()` |
 
-## 7.8 Definition of done
+## 7.9 Definition of done
 
 - [ ] Interface with annotations; no prompt string in a service class.
 - [ ] Domain record with `Optional` for genuinely optional fields.

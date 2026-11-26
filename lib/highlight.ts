@@ -12,6 +12,11 @@ import ini from "highlight.js/lib/languages/ini";
 import makefile from "highlight.js/lib/languages/makefile";
 import diff from "highlight.js/lib/languages/diff";
 import plaintext from "highlight.js/lib/languages/plaintext";
+import java from "highlight.js/lib/languages/java";
+import xml from "highlight.js/lib/languages/xml";
+import http from "highlight.js/lib/languages/http";
+import markdown from "highlight.js/lib/languages/markdown";
+import lua from "highlight.js/lib/languages/lua";
 
 hljs.registerLanguage("python", python);
 hljs.registerLanguage("bash", bash);
@@ -26,6 +31,11 @@ hljs.registerLanguage("ini", ini);
 hljs.registerLanguage("makefile", makefile);
 hljs.registerLanguage("diff", diff);
 hljs.registerLanguage("plaintext", plaintext);
+hljs.registerLanguage("java", java);
+hljs.registerLanguage("xml", xml);
+hljs.registerLanguage("http", http);
+hljs.registerLanguage("markdown", markdown);
+hljs.registerLanguage("lua", lua);
 
 const ALIASES: Record<string, string> = {
   py: "python",
@@ -43,6 +53,14 @@ const ALIASES: Record<string, string> = {
   text: "plaintext",
   txt: "plaintext",
   output: "plaintext",
+  java: "java",
+  jsh: "java",
+  xml: "xml",
+  pom: "xml",
+  html: "xml",
+  md: "markdown",
+  csv: "plaintext",
+  properties: "ini",
 };
 
 const LABELS: Record<string, string> = {
@@ -58,6 +76,11 @@ const LABELS: Record<string, string> = {
   ini: "Config",
   makefile: "Makefile",
   diff: "Diff",
+  java: "Java",
+  xml: "XML",
+  http: "HTTP",
+  markdown: "Markdown",
+  lua: "Lua",
 };
 
 function escapeHtml(s: string): string {

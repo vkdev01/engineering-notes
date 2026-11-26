@@ -172,7 +172,73 @@ The third row is the trap. Virtual threads make it *cheap* to have 5,000 calls i
 
 A fan-out that is 90% saturated at normal traffic has no headroom; the next spike is an incident.
 
-## 16.8 Definition of done
+## 16.8 What you get back
+
+One research request, its wall-clock breakdown, and the two metrics that explain the numbers.
+
+```http
+POST /api/v1/research HTTP/1.1
+Content-Type: application/json
+
+{"question": "What changed in our competitive position in Q3?"}
+```
+
+```json
+{
+  "answer": "Three sources moved: filings show two competitors raised prices in August, hiring data shows a 40% increase in ML roles at Competitor A, and the news index picked up a partnership announcement on 12 Sep [financials, hiring, news]. Patent filings were unavailable.",
+  "sources": [
+    {"id": "financials", "ms": 4120, "tokens": 1840},
+    {"id": "risks", "ms": 3980, "tokens": 1620},
+    {"id": "competitors", "ms": 4402, "tokens": 2010},
+    {"id": "filings", "ms": 4510, "tokens": 2104},
+    {"id": "news", "ms": 3877, "tokens": 1490},
+    {"id": "patents", "ms": 15000, "tokens": 0, "error": "deadline exceeded"}
+  ],
+  "missing": ["patents"],
+  "timing": {"wallMs": 4521, "sequentialWouldBe": 30889},
+  "permits": {"max": 8, "peakInUse": 8, "acquireWaitMs": 214}
+}
+```
+
+Eight sources, four and a half seconds, against 30.9 s sequentially. The gap between `wallMs` and the slowest single source is 11 ms — that is what "actually parallel" looks like. If `wallMs` is close to the sum, your executor is not doing what you think.
+
+The two metrics that decide whether to raise the limit:
+
+```output
+ai_fanout_permits_in_use         8.0        (max 8)   ← saturated
+ai_fanout_acquire_wait_seconds   0.214      p95
+ai_fanout_source_error_total{source="patents"}  37.0
+ai_fanout_partial_total          61.0
+```
+
+Permits pinned at the maximum with a 214 ms acquire wait means the limit, not the provider, is now the latency. Raising it to 12 would cut `wallMs` by roughly 700 ms — and section 17 is where you check that the connection pool and the provider's concurrency cap allow it.
+
+The same request with the whole fan-out exceeding its deadline — a clean failure, not a hung socket:
+
+```json
+{
+  "error": "research deadline exceeded",
+  "detail": "8 sources, 15s deadline, 5 completed, 3 cancelled",
+  "partial": ["financials", "risks", "competitors", "filings", "news"],
+  "timing": {"wallMs": 15004}
+}
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `ResearchOrchestrator` | question + 8 sources | `ResearchAnswer` | 4,521 ms |
+| `StructuredTaskScope` | 8 forked subtasks | 7 results, 1 failed | deadline 15 s |
+| `Semaphore` | 1 permit per call | blocks past 8 | peak 8/8 |
+| `ChatClient` | source prompt | text + tokens | 1,490–2,104 |
+| `Synthesise` | 5 result texts | final answer | 1 call |
+
+:::note[Why `sequentialWouldBe` belongs in the response]
+It is the only number that proves the fan-out is working, and it is free to compute — the sum of per-source latencies. When someone reports "it got slower", the difference between that field and `wallMs` tells you instantly whether parallelism broke or the model did.
+:::
+
+
+
+## 16.9 Definition of done
 
 - [ ] Eight calls in parallel, measured total latency ≈ slowest call.
 - [ ] Semaphore sized from config, derived in the ADR, with the reason.

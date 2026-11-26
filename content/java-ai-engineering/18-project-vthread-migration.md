@@ -197,7 +197,72 @@ With thousands of virtual threads, `jstack` output is unreadable. Use JFR events
 - The semaphore stays in both paths, so the rollback does not reintroduce unbounded concurrency.
 - Keep the old executor class for one release after the flag defaults to on, then delete it in a separate PR.
 
-## 18.10 Definition of done
+## 18.10 What you get back
+
+The before/after benchmark, the pinning evidence, and the flag that reverses all of it.
+
+```output
+                          before (pool 16)   after (virtual, 64)   change
+throughput @50 concurrent        38 req/s           121 req/s      3.2×
+p50 latency                      4.1 s              1.3 s          3.2×
+p99 latency                     41.0 s              1.9 s         21×
+queue depth (peak)               4,000                64           bounded
+heap after 10 min                1.9 GB             1.2 GB         −37%
+```
+
+The 21× improvement at p99 is the interesting column, not the 3.2× at p50. A bounded queue of 16 threads means a request can wait behind 4,000 others; a semaphore of 64 with load shedding means the worst case is a fast 429.
+
+The pinning check, which is the step people skip:
+
+```bash
+java -Djdk.tracePinnedThreads=full -jar app.jar
+```
+
+```output
+Thread[#412,ForkJoinPool-1-worker-3,5,CarrierThreads]
+    java.base/java.lang.VirtualThread$VThreadContinuation.onPinned(VirtualThread.java:183)
+    java.base/jdk.internal.misc.Unsafe.park(Unsafe.java:353)
+    java.base/java.util.concurrent.locks.LockSupport.park(LockSupport.java:221)
+    com.acme.docs.Cache.load(Cache.java:88)  <-- synchronized block, JDK 21
+```
+
+On JDK 21 that trace is a `synchronized` block around a repository call, and the fix is either `ReentrantLock` or an upgrade to 24+, where the same code no longer pins. On JDK 25 the same run should print nothing — and if it still prints, the cause is a native or foreign call, which no code change will fix.
+
+The state migration, before and after, on the one class that held request context:
+
+```java
+// before
+CTX.set(new RequestContext(tenantId, userId, traceId));
+try { process(docs); } finally { CTX.remove(); }
+
+// after
+ScopedValue.where(CTX, new RequestContext(tenantId, userId, traceId))
+           .run(() -> process(docs));
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| `ExecutorService` | 40 tasks per request | 40 virtual threads | 64 permits |
+| `Semaphore` | acquire per task | blocks past 64 | peak 64 |
+| `ScopedValue` | context | readable in subtasks | `tenant=8c2f` |
+| `ReentrantLock` | cache access | hit or load | 88 → 91% hit |
+| JFR | runtime events | pinning events | 0 on JDK 25 |
+
+The rollback, which is the reason the flag exists:
+
+```yaml
+concurrency:
+  virtual-threads: false     # back to the 16-thread pool in under five minutes
+  max-concurrent-tasks: 64   # the bound stays in both paths
+```
+
+:::note[Keep the bound in the rollback]
+The single most common mistake in this migration is removing the semaphore when you revert, "because the pool bounds it now". It does not: the pool bounds *threads*, and the connection pool is what actually runs out. Keep the permit check in both paths and the rollback is genuinely safe.
+:::
+
+
+
+## 18.11 Definition of done
 
 - [ ] Baseline throughput and p99 recorded before any change.
 - [ ] Feature flag switching executor at runtime.

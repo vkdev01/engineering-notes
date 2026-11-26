@@ -143,7 +143,101 @@ Write this before launch. It is four pages and it is the difference between an i
 
 Multiply by conversations per day and you have the monthly number. Put it in the ADR next to the budget, and reconcile monthly — the difference is always either a prompt that grew or a fan-out that got wider.
 
-## 19.8 Definition of done
+## 19.8 What you get back
+
+One conversation with the copilot, start to finish — citations, a tool call, an approval, and the numbers behind the turn.
+
+```http
+POST /copilot/chat HTTP/1.1
+Accept: text/event-stream
+Authorization: Bearer eyJhbGciOi...
+Content-Type: application/json
+
+{"sessionId": "conv-91a4", "message": "Customer says the October invoice is wrong and their export is failing. What do I tell them?"}
+```
+
+```output
+event: token
+data: Two separate things here.
+
+event: tool_call
+data: {"tool":"orders__getOrder","args":{"orderId":"ORD-88213"}}
+event: tool_call
+data: {"tool":"billing__getInvoice","args":{"invoiceId":"INV-2291"}}
+event: tool_result
+data: {"tool":"orders__getOrder","status":"ok","ms":62}
+event: tool_result
+data: {"tool":"billing__getInvoice","status":"ok","ms":74}
+
+event: token
+data: 1) The invoice is correct in amount (₹1,499) but was charged twice —
+event: token
+data: two charge ids on 18 Oct [billing]. 2) The export failure is ERR_4417,
+event: token
+data: a stale lock held by a worker from the 02:10 deploy [docs].
+
+event: tool_call
+data: {"tool":"billing__refund","args":{"invoiceId":"INV-2291","amount":1499.00},"state":"pending_approval","approvalToken":"apr-3d81…"}
+
+event: done
+data: [DONE]
+```
+
+What the agent sees rendered — the answer, the sources, and the proposed action:
+
+```json
+{
+  "answer": "The invoice amount is correct but was charged twice (two charge ids, 18 Oct). The export failure is ERR_4417 — a stale lock from the 02:10 deploy. I suggest refunding one charge and clearing the lock.",
+  "citations": [
+    {"kind": "tool", "system": "billing", "ref": "INV-2291", "score": null},
+    {"kind": "doc", "docId": "runbook-export-scheduler", "url": "https://wiki/runbooks/export", "score": 0.87}
+  ],
+  "proposedAction": {"tool": "billing__refund", "args": {"invoiceId": "INV-2291", "amount": 1499.00}, "requiresApproval": true, "approvalToken": "apr-3d81-…"},
+  "degraded": [],
+  "timing": {"retrievalMs": 74, "toolMs": 136, "modelMs": 1840, "totalMs": 2210},
+  "usage": {"inputTokens": 4120, "outputTokens": 188, "costInr": 0.09}
+}
+```
+
+The same question with the billing server down — the answer is still useful, and it says what it could not verify:
+
+```json
+{
+  "answer": "The export failure is ERR_4417, a stale lock from the 02:10 deploy [docs]. I cannot check the invoice: the billing system is unavailable, so I cannot confirm a duplicate charge or propose a refund.",
+  "degraded": ["billing"],
+  "proposedAction": null,
+  "timing": {"retrievalMs": 71, "toolMs": 0, "modelMs": 1620, "totalMs": 1790}
+}
+```
+
+| Object | Receives | Returns | Sample |
+| --- | --- | --- | --- |
+| API gateway | token + request | forwarded request | `sub=priya@acme` |
+| `ChatController` | `ChatRequest` | SSE stream | 14 events |
+| `ResearchOrchestrator` | question | budgeted fan-out | 3 sources |
+| `RetrievalAdvisor` | question | 3 chunks ≥ 0.55 | 74 ms |
+| MCP clients | 2 tool calls | summaries | 136 ms |
+| `ApprovalService` | args hash | pending token | `apr-3d81` |
+| `SessionService` | `conv-91a4` | view of 9 events | 3 turns |
+
+The weekly numbers this turn rolls up into, which is how you know the system is healthy without reading logs:
+
+```output
+conversations          18,442 / week
+answers with citation  96.1%
+refusals               3.2%      (up 0.4 — corpus gap, ticket RET-311)
+p95 latency            6.8 s     (SLO 8 s)
+writes without approval 0
+cost per conversation  ₹0.09     (budget ₹0.12)
+```
+
+:::pull
+Every number above is a project in this course: the citation rate is track 3, the latency is track 5, the zero is track 4, and the cost is track 1.
+:::
+
+
+
+## 19.9 Definition of done
 
 - [ ] Six phases shipped, each behind a flag.
 - [ ] All eight acceptance criteria verified with a test or a measurement.
